@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>anbovpn</id>
+    <version>1.1.121</version>
+    <packageSourceUrl>https://github.com/anbolink/releases</packageSourceUrl>
+    <owners>Anbo Technology LLC</owners>
+    <title>AnBo (AnboVPN)</title>
+    <authors>Anbo Technology LLC</authors>
+    <projectUrl>https://www.anbolink.com</projectUrl>
+    <copyright>Copyright (c) 2026 Anbo Technology LLC</copyright>
+    <licenseUrl>https://www.anbolink.com/terms</licenseUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <docsUrl>https://anbolink.github.io/</docsUrl>
+    <bugTrackerUrl>https://github.com/anbolink/releases/issues</bugTrackerUrl>
+    <tags>vpn proxy network privacy socks5 residential-ip anbo anbovpn anbolink</tags>
+    <summary>Desktop client for AnboVPN with encrypted tunneling, dedicated residential IPs, and proxy access.</summary>
+    <description><![CDATA[AnBo (AnboVPN) is a cross-platform desktop network client supporting encrypted tunneling, shared IP data plans, dedicated native and ISP residential IPs, and HTTP/SOCKS5 proxy workflows.
+
+### Links
+- Website: https://www.anbolink.com
+- Documentation: https://anbolink.github.io/
+- Releases & Checksums: https://github.com/anbolink/releases
+]]></description>
+    <releaseNotes>https://github.com/anbolink/releases/releases/tag/v1.1.121</releaseNotes>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

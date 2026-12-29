@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.msi
+*.dmg
+*.zip
+*.7z
+*.AppImage
+*.deb
+*.apk
+*.nupkg
