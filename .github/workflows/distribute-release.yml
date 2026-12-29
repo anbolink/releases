@@ -1,0 +1,420 @@
+name: Distribute Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to distribute (e.g. v1.1.121)"
+        required: true
+        type: string
+      run_winget:
+        description: "Sync to WinGet (requires WINGET_GITHUB_TOKEN)"
+        required: false
+        default: true
+        type: boolean
+      run_chocolatey:
+        description: "Push to Chocolatey (requires CHOCO_API_KEY)"
+        required: false
+        default: true
+        type: boolean
+      run_homebrew:
+        description: "Update anbolink/homebrew-tap Cask (requires HOMEBREW_TAP_TOKEN)"
+        required: false
+        default: true
+        type: boolean
+      run_aur:
+        description: "Update AUR anbo-bin (requires AUR_SSH_PRIVATE_KEY)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribute-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    name: Inspect Release Assets
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.parse.outputs.tag }}
+      version: ${{ steps.parse.outputs.version }}
+      win_url: ${{ steps.parse.outputs.win_url }}
+      win_name: ${{ steps.parse.outputs.win_name }}
+      mac_arm_url: ${{ steps.parse.outputs.mac_arm_url }}
+      mac_arm_name: ${{ steps.parse.outputs.mac_arm_name }}
+      mac_x64_url: ${{ steps.parse.outputs.mac_x64_url }}
+      mac_x64_name: ${{ steps.parse.outputs.mac_x64_name }}
+      linux_deb_amd64_url: ${{ steps.parse.outputs.linux_deb_amd64_url }}
+      linux_deb_amd64_name: ${{ steps.parse.outputs.linux_deb_amd64_name }}
+      android_apk_url: ${{ steps.parse.outputs.android_apk_url }}
+      android_apk_name: ${{ steps.parse.outputs.android_apk_name }}
+    steps:
+      - name: Fetch release metadata and match installer assets
+        id: parse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${TARGET_TAG}"
+          VERSION="${TAG#v}"
+
+          RELEASE_JSON="$(mktemp)"
+          curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" \
+            -o "${RELEASE_JSON}"
+
+          python3 - "${TAG}" "${VERSION}" "${RELEASE_JSON}" <<'PY'
+          import fnmatch
+          import json
+          import os
+          import sys
+
+          tag, version, json_path = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(json_path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          assets = data.get("assets", [])
+
+          def find_asset(patterns):
+              for pattern in patterns:
+                  for asset in assets:
+                      name = asset.get("name", "")
+                      if fnmatch.fnmatch(name.lower(), pattern.lower()):
+                          return asset.get("browser_download_url", ""), name
+              return "", ""
+
+          win_url, win_name = find_asset(["*windows*.exe", "*.exe"])
+          mac_arm_url, mac_arm_name = find_asset(["*arm64*.dmg"])
+          mac_x64_url, mac_x64_name = find_asset(["*x64*.dmg", "*amd64*.dmg"])
+          linux_deb_amd64_url, linux_deb_amd64_name = find_asset(["*amd64*.deb"])
+          android_apk_url, android_apk_name = find_asset(["*.apk"])
+
+          outputs = {
+              "tag": tag,
+              "version": version,
+              "win_url": win_url,
+              "win_name": win_name,
+              "mac_arm_url": mac_arm_url,
+              "mac_arm_name": mac_arm_name,
+              "mac_x64_url": mac_x64_url,
+              "mac_x64_name": mac_x64_name,
+              "linux_deb_amd64_url": linux_deb_amd64_url,
+              "linux_deb_amd64_name": linux_deb_amd64_name,
+              "android_apk_url": android_apk_url,
+              "android_apk_name": android_apk_name,
+          }
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, val in outputs.items():
+                  out.write(f"{key}={val}\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"### Release `{tag}` (version `{version}`)\n\n")
+              summary.write("| Platform | Asset | Status |\n|---|---|---|\n")
+              rows = [
+                  ("Windows x64 (`.exe`)", win_name),
+                  ("macOS Apple Silicon (`arm64.dmg`)", mac_arm_name),
+                  ("macOS Intel (`x64.dmg`)", mac_x64_name),
+                  ("Linux `amd64` (`.deb`)", linux_deb_amd64_name),
+                  ("Android (`.apk`)", android_apk_name),
+              ]
+              for label, name in rows:
+                  status = f"Found: `{name}`" if name else "Missing (skipped)"
+                  summary.write(f"| {label} | {name or '-'} | {status} |\n")
+          PY
+
+  winget:
+    name: Submit WinGet PR
+    runs-on: ubuntu-latest
+    needs: inspect
+    if: needs.inspect.outputs.win_url != '' && (github.event_name != 'workflow_dispatch' || inputs.run_winget)
+    steps:
+      - name: Check WINGET_GITHUB_TOKEN
+        id: check
+        env:
+          HAS_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN != '' }}
+        run: |
+          if [ "${HAS_TOKEN}" != "true" ]; then
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "- **WinGet**: skipped (\`WINGET_GITHUB_TOKEN\` secret is not configured)" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Submit update PR to microsoft/winget-pkgs
+        if: steps.check.outputs.ready == 'true'
+        uses: vedantmgoyal9/winget-releaser@main
+        with:
+          identifier: AnboTechnology.AnBo
+          version: ${{ needs.inspect.outputs.version }}
+          installers-regex: '\.exe$'
+          release-tag: ${{ needs.inspect.outputs.tag }}
+          token: ${{ secrets.WINGET_GITHUB_TOKEN }}
+
+  chocolatey:
+    name: Pack & Push Chocolatey
+    runs-on: windows-latest
+    needs: inspect
+    if: needs.inspect.outputs.win_url != '' && (github.event_name != 'workflow_dispatch' || inputs.run_chocolatey)
+    steps:
+      - name: Check CHOCO_API_KEY
+        id: check
+        shell: pwsh
+        env:
+          HAS_KEY: ${{ secrets.CHOCO_API_KEY != '' }}
+        run: |
+          if ($env:HAS_KEY -ne 'true') {
+            "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "- **Chocolatey**: skipped (``CHOCO_API_KEY`` secret is not configured)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          } else {
+            "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Checkout releases repository
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Download Windows installer, update package, pack and push
+        if: steps.check.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          CHOCO_API_KEY: ${{ secrets.CHOCO_API_KEY }}
+          TAG: ${{ needs.inspect.outputs.tag }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          WIN_URL: ${{ needs.inspect.outputs.win_url }}
+          WIN_NAME: ${{ needs.inspect.outputs.win_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tempDir = Join-Path $env:RUNNER_TEMP "anbo-choco"
+          New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+          $installerPath = Join-Path $tempDir $env:WIN_NAME
+
+          Write-Host "Downloading $($env:WIN_NAME)..."
+          curl.exe -fL -sS -o $installerPath $env:WIN_URL
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download installer from $env:WIN_URL" }
+
+          $sha256 = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLower()
+          Write-Host "Computed SHA-256: $sha256"
+
+          $nuspecPath = "packaging/chocolatey/anbovpn/anbovpn.nuspec"
+          $installScriptPath = "packaging/chocolatey/anbovpn/tools/chocolateyinstall.ps1"
+
+          $nuspec = Get-Content -Path $nuspecPath -Raw -Encoding utf8
+          $nuspec = $nuspec -replace '<version>[^<]+</version>', "<version>$($env:VERSION)</version>"
+          $nuspec = $nuspec -replace '<releaseNotes>[^<]+</releaseNotes>', "<releaseNotes>https://github.com/anbolink/releases/releases/tag/$($env:TAG)</releaseNotes>"
+          Set-Content -Path $nuspecPath -Value $nuspec -NoNewline -Encoding utf8
+
+          $installScript = Get-Content -Path $installScriptPath -Raw -Encoding utf8
+          $installScript = $installScript -replace "url64bit\s*=\s*'[^']*'", "url64bit       = '$($env:WIN_URL)'"
+          $installScript = $installScript -replace "checksum64\s*=\s*'[^']*'", "checksum64     = '$sha256'"
+          Set-Content -Path $installScriptPath -Value $installScript -NoNewline -Encoding utf8
+
+          $outDir = Join-Path $tempDir "nupkg"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          choco pack $nuspecPath --outputdirectory $outDir
+          if ($LASTEXITCODE -ne 0) { throw "choco pack failed" }
+
+          $nupkg = Join-Path $outDir "anbovpn.$($env:VERSION).nupkg"
+          choco push $nupkg --source https://push.chocolatey.org/ --api-key $env:CHOCO_API_KEY
+          if ($LASTEXITCODE -ne 0) { throw "choco push failed" }
+
+          "- **Chocolatey**: pushed ``anbovpn.$($env:VERSION).nupkg`` (SHA-256: ``$sha256``)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  homebrew-tap:
+    name: Update Homebrew Tap Cask
+    runs-on: ubuntu-latest
+    needs: inspect
+    if: needs.inspect.outputs.mac_arm_url != '' && needs.inspect.outputs.mac_x64_url != '' && (github.event_name != 'workflow_dispatch' || inputs.run_homebrew)
+    steps:
+      - name: Check HOMEBREW_TAP_TOKEN
+        id: check
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [ "${HAS_TOKEN}" != "true" ]; then
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "- **Homebrew Tap**: skipped (\`HOMEBREW_TAP_TOKEN\` secret is not configured)" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Checkout anbolink/homebrew-tap
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: anbolink/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Compute DMG checksums and update Casks/anbo.rb
+        if: steps.check.outputs.ready == 'true'
+        env:
+          TAG: ${{ needs.inspect.outputs.tag }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          MAC_ARM_URL: ${{ needs.inspect.outputs.mac_arm_url }}
+          MAC_X64_URL: ${{ needs.inspect.outputs.mac_x64_url }}
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          curl -fsSL -o "${TMP_DIR}/arm64.dmg" "${MAC_ARM_URL}"
+          curl -fsSL -o "${TMP_DIR}/x64.dmg" "${MAC_X64_URL}"
+
+          SHA_ARM="$(sha256sum "${TMP_DIR}/arm64.dmg" | awk '{print $1}')"
+          SHA_X64="$(sha256sum "${TMP_DIR}/x64.dmg" | awk '{print $1}')"
+
+          mkdir -p homebrew-tap/Casks
+          cat > homebrew-tap/Casks/anbo.rb <<EOF
+          cask "anbo" do
+            version "${VERSION}"
+
+            on_arm do
+              sha256 "${SHA_ARM}"
+              url "${MAC_ARM_URL}"
+            end
+            on_intel do
+              sha256 "${SHA_X64}"
+              url "${MAC_X64_URL}"
+            end
+
+            name "AnBo"
+            desc "Desktop client for AnboVPN with encrypted tunneling, dedicated residential IPs, and proxy access"
+            homepage "https://www.anbolink.com"
+
+            livecheck do
+              url "https://github.com/anbolink/releases/releases/latest"
+              strategy :github_latest
+            end
+
+            app "AnBo.app"
+
+            zap trash: [
+              "~/Library/Application Support/AnBo",
+              "~/Library/Preferences/com.anbo.client.plist",
+              "~/Library/Saved Application State/com.anbo.client.savedState",
+            ]
+          end
+          EOF
+
+          cd homebrew-tap
+          git config --local user.name "elenazitha6-rgb"
+          git config --local user.email "333241975+elenazitha6-rgb@users.noreply.github.com"
+          git add Casks/anbo.rb
+          if git diff --cached --quiet; then
+            echo "- **Homebrew Tap**: \`Casks/anbo.rb\` is already up to date for \`${VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            git commit -m "cask(anbo): update to ${VERSION}"
+            git push origin HEAD
+            echo "- **Homebrew Tap**: updated \`Casks/anbo.rb\` to \`${VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+  aur:
+    name: Update AUR Package (anbo-bin)
+    runs-on: ubuntu-latest
+    needs: inspect
+    if: needs.inspect.outputs.linux_deb_amd64_url != '' && (github.event_name != 'workflow_dispatch' || inputs.run_aur)
+    steps:
+      - name: Check AUR_SSH_PRIVATE_KEY
+        id: check
+        env:
+          HAS_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' }}
+        run: |
+          if [ "${HAS_KEY}" != "true" ]; then
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "- **AUR**: skipped (\`AUR_SSH_PRIVATE_KEY\` secret is not configured)" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Download DEB, update PKGBUILD & .SRCINFO, and push to AUR
+        if: steps.check.outputs.ready == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          DEB_URL: ${{ needs.inspect.outputs.linux_deb_amd64_url }}
+          DEB_NAME: ${{ needs.inspect.outputs.linux_deb_amd64_name }}
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          curl -fsSL -o "${TMP_DIR}/anbo.deb" "${DEB_URL}"
+          DEB_SHA256="$(sha256sum "${TMP_DIR}/anbo.deb" | awk '{print $1}')"
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > ~/.ssh/id_aur
+          chmod 600 ~/.ssh/id_aur
+          cat > ~/.ssh/config <<'SSHCFG'
+          Host aur.archlinux.org
+            IdentityFile ~/.ssh/id_aur
+            StrictHostKeyChecking accept-new
+          SSHCFG
+          chmod 600 ~/.ssh/config
+
+          git clone ssh://aur@aur.archlinux.org/anbo-bin.git "${TMP_DIR}/aur-repo"
+          cd "${TMP_DIR}/aur-repo"
+
+          cat > PKGBUILD <<EOF
+          # Maintainer: Anbo Technology LLC <333241975+elenazitha6-rgb@users.noreply.github.com>
+          pkgname=anbo-bin
+          pkgver=${VERSION}
+          pkgrel=1
+          pkgdesc="Desktop client for AnboVPN with encrypted tunneling, dedicated residential IPs, and proxy access"
+          arch=('x86_64')
+          url="https://www.anbolink.com"
+          license=('LicenseRef-custom')
+          depends=('gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret')
+          source_x86_64=("anbo-\${pkgver}-amd64.deb::${DEB_URL}")
+          sha256sums_x86_64=('${DEB_SHA256}')
+          noextract=("anbo-\${pkgver}-amd64.deb")
+
+          package() {
+            bsdtar -O -xf "\${srcdir}/anbo-\${pkgver}-amd64.deb" data.tar.xz data.tar.gz data.tar.zst 2>/dev/null | bsdtar -xf - -C "\${pkgdir}/"
+          }
+          EOF
+
+          cat > .SRCINFO <<EOF
+          pkgbase = anbo-bin
+          	pkgdesc = Desktop client for AnboVPN with encrypted tunneling, dedicated residential IPs, and proxy access
+          	pkgver = ${VERSION}
+          	pkgrel = 1
+          	url = https://www.anbolink.com
+          	arch = x86_64
+          	license = LicenseRef-custom
+          	depends = gtk3
+          	depends = libnotify
+          	depends = nss
+          	depends = libxss
+          	depends = libxtst
+          	depends = xdg-utils
+          	depends = at-spi2-core
+          	depends = util-linux-libs
+          	depends = libsecret
+          	noextract = anbo-${VERSION}-amd64.deb
+          	source_x86_64 = anbo-${VERSION}-amd64.deb::${DEB_URL}
+          	sha256sums_x86_64 = ${DEB_SHA256}
+
+          pkgname = anbo-bin
+          EOF
+
+          git config --local user.name "elenazitha6-rgb"
+          git config --local user.email "333241975+elenazitha6-rgb@users.noreply.github.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "- **AUR**: \`anbo-bin\` is already up to date for \`${VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            git commit -m "Update anbo-bin to ${VERSION}"
+            git push origin master
+            echo "- **AUR**: pushed \`anbo-bin\` \`${VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          fi
