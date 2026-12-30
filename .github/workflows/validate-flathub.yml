@@ -28,12 +28,20 @@ jobs:
           flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install -y --noninteractive flathub org.electronjs.Electron2.BaseApp//25.08 org.flatpak.Builder
 
+      - name: Stage Flathub files into /home/flathub-work
+        run: |
+          rm -rf /home/flathub-work
+          mkdir -p /home/flathub-work
+          cp -a "${GITHUB_WORKSPACE}/packaging/flathub/." /home/flathub-work/
+          chmod -R a+rwX /home/flathub-work
+
       - name: Lint manifest and AppStream MetaInfo
+        working-directory: /home/flathub-work
         run: |
           set -euo pipefail
           run_lint() {
             local out
-            if ! out="$(flatpak run --filesystem="${GITHUB_WORKSPACE}" --share=network --command=flatpak-builder-lint org.flatpak.Builder "$@" 2>&1)"; then
+            if ! out="$(flatpak run --filesystem=/home/flathub-work:rw --share=network --command=flatpak-builder-lint org.flatpak.Builder "$@" 2>&1)"; then
               echo "${out}"
               local escaped="${out//$'\n'/%0A}"
               echo "::error title=flatpak-builder-lint $*::${escaped}"
@@ -41,23 +49,31 @@ jobs:
             fi
             echo "${out}"
           }
-          run_lint manifest packaging/flathub/com.anbolink.AnBo.yml
-          run_lint appstream packaging/flathub/com.anbolink.AnBo.metainfo.xml
+          run_lint manifest com.anbolink.AnBo.yml
+          run_lint appstream com.anbolink.AnBo.metainfo.xml
 
       - name: Build Flatpak repository
+        working-directory: /home/flathub-work
         run: |
-          flatpak-builder \
+          set -euo pipefail
+          if ! flatpak-builder \
             --force-clean \
             --disable-rofiles-fuse \
             --mirror-screenshots-url=https://dl.flathub.org/media/ \
-            --repo=flathub-repo \
-            flatpak-build-dir \
-            packaging/flathub/com.anbolink.AnBo.yml
+            --repo=/home/flathub-work/flathub-repo \
+            /home/flathub-work/flatpak-build-dir \
+            /home/flathub-work/com.anbolink.AnBo.yml 2>&1 | tee /home/flathub-work/build.log; then
+            tail_out="$(tail -n 40 /home/flathub-work/build.log)"
+            escaped="${tail_out//$'\n'/%0A}"
+            echo "::error title=flatpak-builder failed::${escaped}"
+            exit 1
+          fi
 
       - name: Lint built Flatpak repository
+        working-directory: /home/flathub-work
         run: |
           set -euo pipefail
-          if ! out="$(flatpak run --filesystem="${GITHUB_WORKSPACE}" --share=network --command=flatpak-builder-lint org.flatpak.Builder repo flathub-repo 2>&1)"; then
+          if ! out="$(flatpak run --filesystem=/home/flathub-work:rw --share=network --command=flatpak-builder-lint org.flatpak.Builder repo /home/flathub-work/flathub-repo 2>&1)"; then
             echo "${out}"
             escaped="${out//$'\n'/%0A}"
             echo "::error title=flatpak-builder-lint repo::${escaped}"
