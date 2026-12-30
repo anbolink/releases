@@ -1,0 +1,69 @@
+app-id: com.anbolink.AnBo
+base: org.electronjs.Electron2.BaseApp
+base-version: '25.08'
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: anbovpn
+separate-locales: false
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=com.canonical.AppMenu.Registrar
+
+modules:
+  - name: anbovpn
+    buildsystem: simple
+    build-commands:
+      - ar x anbo.deb
+      - mkdir -p extracted
+      - tar -xf data.tar.* -C extracted
+      - test -d extracted/opt/AnBo
+      - mkdir -p /app/anbo
+      - cp -a extracted/opt/AnBo/. /app/anbo/
+      - rm -f /app/anbo/chrome-sandbox
+      - |
+        set -euo pipefail
+        BIN_NAME=""
+        for candidate in anbovpn-client AnBo anbo; do
+          if [ -x "/app/anbo/${candidate}" ]; then
+            BIN_NAME="${candidate}"
+            break
+          fi
+        done
+        if [ -z "${BIN_NAME}" ]; then
+          echo "ERROR: could not locate main executable in /app/anbo" >&2
+          ls -la /app/anbo >&2
+          exit 1
+        fi
+        ln -sf "${BIN_NAME}" /app/anbo/anbo-bin
+      - install -Dm755 anbo-flatpak.sh /app/bin/anbovpn
+      - install -Dm644 com.anbolink.AnBo.desktop /app/share/applications/com.anbolink.AnBo.desktop
+      - install -Dm644 com.anbolink.AnBo.metainfo.xml /app/share/metainfo/com.anbolink.AnBo.metainfo.xml
+      - install -Dm644 com.anbolink.AnBo.png /app/share/icons/hicolor/512x512/apps/com.anbolink.AnBo.png
+    sources:
+      - type: file
+        url: https://github.com/anbolink/releases/releases/download/v1.1.122/AnBo-Linux_1.1.122_amd64.deb
+        sha256: cf61348696e22427ac004bde7a78480544f2ecc2aeae1982b71763bbb78b5642
+        dest-filename: anbo.deb
+        only-arches:
+          - x86_64
+        x-checker-data:
+          type: json
+          url: https://api.github.com/repos/anbolink/releases/releases/latest
+          version-query: .tag_name | sub("^v"; "")
+          url-query: .assets[] | select(.name | endswith("_amd64.deb")) | .browser_download_url
+      - type: file
+        path: anbo-flatpak.sh
+      - type: file
+        path: com.anbolink.AnBo.desktop
+      - type: file
+        path: com.anbolink.AnBo.metainfo.xml
+      - type: file
+        path: com.anbolink.AnBo.png

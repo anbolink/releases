@@ -1,0 +1,52 @@
+name: Validate Flathub Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "packaging/flathub/**"
+      - ".github/workflows/validate-flathub.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Build & Lint Flatpak (com.anbolink.AnBo)
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Electron BaseApp and org.flatpak.Builder
+        run: |
+          flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y --noninteractive flathub org.electronjs.Electron2.BaseApp//25.08 org.flatpak.Builder
+
+      - name: Lint manifest and AppStream MetaInfo
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flathub/com.anbolink.AnBo.yml
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream packaging/flathub/com.anbolink.AnBo.metainfo.xml
+
+      - name: Build Flatpak repository
+        run: |
+          flatpak-builder \
+            --force-clean \
+            --disable-rofiles-fuse \
+            --mirror-screenshots-url=https://dl.flathub.org/media/ \
+            --repo=flathub-repo \
+            flatpak-build-dir \
+            packaging/flathub/com.anbolink.AnBo.yml
+
+      - name: Lint built Flatpak repository
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo flathub-repo
+
+      - name: Write Summary
+        run: |
+          echo "- **Flathub Validation**: \`com.anbolink.AnBo\` manifest, AppStream MetaInfo, build, and repo lint all passed." >> "${GITHUB_STEP_SUMMARY}"
