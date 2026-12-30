@@ -156,15 +156,68 @@ jobs:
             echo "ready=true" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Submit update PR to microsoft/winget-pkgs
+      - name: Check upstream WinGet package status
+        id: upstream
         if: steps.check.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+        run: |
+          set -euo pipefail
+          PKG_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/a/AnboTechnology/AnBo")"
+
+          if [ "${PKG_STATUS}" = "404" ]; then
+            echo "submit=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::Package AnboTechnology.AnBo is not yet merged in microsoft/winget-pkgs. Waiting for initial PR #520674 to merge before automated updates can run."
+            echo "- **WinGet**: skipped (initial package \`AnboTechnology.AnBo\` is not yet merged in \`microsoft/winget-pkgs\`; see PR [#520674](https://github.com/microsoft/winget-pkgs/pull/520674))" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          elif [ "${PKG_STATUS}" != "200" ]; then
+            echo "ERROR: Unexpected HTTP status ${PKG_STATUS} checking microsoft/winget-pkgs package directory" >&2
+            exit 1
+          fi
+
+          VER_STATUS="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/a/AnboTechnology/AnBo/${VERSION}")"
+
+          if [ "${VER_STATUS}" = "200" ]; then
+            echo "submit=false" >> "${GITHUB_OUTPUT}"
+            echo "- **WinGet**: \`AnboTechnology.AnBo\` \`${VERSION}\` already exists in \`microsoft/winget-pkgs\`" >> "${GITHUB_STEP_SUMMARY}"
+          elif [ "${VER_STATUS}" = "404" ]; then
+            echo "submit=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ERROR: Unexpected HTTP status ${VER_STATUS} checking microsoft/winget-pkgs version ${VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Submit update PR to microsoft/winget-pkgs
+        id: release
+        if: steps.check.outputs.ready == 'true' && steps.upstream.outputs.submit == 'true'
         uses: vedantmgoyal9/winget-releaser@main
         with:
           identifier: AnboTechnology.AnBo
           version: ${{ needs.inspect.outputs.version }}
           installers-regex: '\.exe$'
           release-tag: ${{ needs.inspect.outputs.tag }}
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ needs.inspect.outputs.tag }}
+          fork-user: elenazitha6-rgb
           token: ${{ secrets.WINGET_GITHUB_TOKEN }}
+
+      - name: Write Summary
+        if: steps.check.outputs.ready == 'true' && steps.upstream.outputs.submit == 'true'
+        env:
+          VERSION: ${{ needs.inspect.outputs.version }}
+          PR_URL: ${{ steps.release.outputs.pr-url }}
+        run: |
+          if [ -n "${PR_URL}" ]; then
+            echo "- **WinGet**: submitted update PR for \`AnboTechnology.AnBo\` \`${VERSION}\` -> ${PR_URL}" >> "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "- **WinGet**: submitted update PR for \`AnboTechnology.AnBo\` \`${VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
   chocolatey:
     name: Pack & Push Chocolatey
