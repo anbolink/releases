@@ -30,8 +30,19 @@ jobs:
 
       - name: Lint manifest and AppStream MetaInfo
         run: |
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flathub/com.anbolink.AnBo.yml
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream packaging/flathub/com.anbolink.AnBo.metainfo.xml
+          set -euo pipefail
+          run_lint() {
+            local out
+            if ! out="$(flatpak run --filesystem="${GITHUB_WORKSPACE}" --share=network --command=flatpak-builder-lint org.flatpak.Builder "$@" 2>&1)"; then
+              echo "${out}"
+              local escaped="${out//$'\n'/%0A}"
+              echo "::error title=flatpak-builder-lint $*::${escaped}"
+              return 1
+            fi
+            echo "${out}"
+          }
+          run_lint manifest packaging/flathub/com.anbolink.AnBo.yml
+          run_lint appstream packaging/flathub/com.anbolink.AnBo.metainfo.xml
 
       - name: Build Flatpak repository
         run: |
@@ -45,7 +56,14 @@ jobs:
 
       - name: Lint built Flatpak repository
         run: |
-          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo flathub-repo
+          set -euo pipefail
+          if ! out="$(flatpak run --filesystem="${GITHUB_WORKSPACE}" --share=network --command=flatpak-builder-lint org.flatpak.Builder repo flathub-repo 2>&1)"; then
+            echo "${out}"
+            escaped="${out//$'\n'/%0A}"
+            echo "::error title=flatpak-builder-lint repo::${escaped}"
+            exit 1
+          fi
+          echo "${out}"
 
       - name: Write Summary
         run: |
